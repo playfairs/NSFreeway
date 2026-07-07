@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		
 		if let button = statusItem.button {
 			button.image = NSImage(systemSymbolName: "trafficlight", accessibilityDescription: "NSFreeway")
-			button.toolTip = "NSFreeway - Traffic Light Suppression"
+			button.toolTip = "NSFreeway"
 		}
 		
 		updateMenu()
@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	@objc private func scanWindows() {
 		log("Manual scan triggered")
 		windowManager.scan()
+		log("Reapplied traffic light hiding")
 		updateMenu()
 	}
 	
@@ -119,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		
 		if settings.enableAccessibilityMonitoring {
 			windowManager.scan()
+			log("Reapplied traffic light hiding")
 		}
 		
 		updateMenu()

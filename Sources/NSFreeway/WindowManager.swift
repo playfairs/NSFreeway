@@ -129,6 +129,13 @@ final class WindowManager {
                 }
             }
         }
+        
+        for app in apps {
+            let windows = enumerateWindows(for: app)
+            for window in windows {
+                hideTrafficLightsAccessibility(window)
+            }
+        }
     }
     
     
@@ -145,6 +152,13 @@ final class WindowManager {
         
         for app in apps {
             processApplication(app)
+        }
+        
+        for app in apps {
+            let windows = enumerateWindows(for: app)
+            for window in windows {
+                hideTrafficLightsAccessibility(window)
+            }
         }
         
         log("Window scan completed")
@@ -191,7 +205,7 @@ final class WindowManager {
     }
     
     private func applyChromeStrategy(_ window: AXUIElement) {
-        hideWindowButtonsByHierarchy(window)
+        hideWindowButtonsByHierarchyWithLogging(window)
         
         var childrenRef: AnyObject?
         let result = AXUIElementCopyAttributeValue(window, kAXChildrenAttribute as CFString, &childrenRef)
@@ -204,70 +218,86 @@ final class WindowManager {
             
             if roleResult == .success, let role = roleRef as? String, role == kAXToolbarRole {
                 let hiddenValue: CFBoolean = kCFBooleanTrue
-                _ = AXUIElementSetAttributeValue(child, kAXHiddenAttribute as CFString, hiddenValue)
+                let setResult = AXUIElementSetAttributeValue(child, kAXHiddenAttribute as CFString, hiddenValue)
+                if setResult == .success {
+                    log("Chrome strategy hid toolbar successfully")
+                } else {
+                    log("Chrome strategy failed to hide toolbar: \(setResult.rawValue)")
+                }
             }
         }
     }
     
     private func applyElectronStrategy(_ window: AXUIElement) {
         hideTitleBarByFrame(window)
-        hideWindowButtonsByHierarchy(window)
+        hideWindowButtonsByHierarchyWithLogging(window)
     }
     
     private func applyDiscordStrategy(_ window: AXUIElement) {
-        hideWindowButtonsDirectly(window)
-        hideWindowButtonsByPosition(window)
-        hideWindowButtonsByHierarchy(window)
+        hideWindowButtonsDirectlyWithLogging(window)
+        hideWindowButtonsByPositionWithLogging(window)
+        hideWindowButtonsByHierarchyWithLogging(window)
     }
     
     
     private func hideTrafficLightsAccessibility(_ window: AXUIElement) {
         guard settings.hideTrafficLights else { return }
         
-        hideWindowButtonsDirectly(window)
-        hideWindowButtonsByPosition(window)
-        hideWindowButtonsBySize(window)
-        hideTitleBarByFrame(window)
-        hideWindowButtonsByHierarchy(window)
-        disableWindowButtons(window)
-    }
-    
-    private func disableWindowButtons(_ window: AXUIElement) {
-        let buttonTypes: [CFString] = [
-            kAXCloseButtonAttribute as CFString,
-            kAXMinimizeButtonAttribute as CFString,
-            kAXZoomButtonAttribute as CFString
-        ]
+        let windowID = getWindowIdentifier(window) ?? "unknown"
+        var allSucceeded = true
         
-        for buttonType in buttonTypes {
-            var buttonRef: AnyObject?
-            let result = AXUIElementCopyAttributeValue(window, buttonType, &buttonRef)
-            
-            guard result == .success, let button = buttonRef else { continue }
-            
-            let enabledValue: CFBoolean = kCFBooleanFalse
-            _ = AXUIElementSetAttributeValue(button as! AXUIElement, kAXEnabledAttribute as CFString, enabledValue)
-            
-            let focusedValue: CFBoolean = kCFBooleanFalse
-            _ = AXUIElementSetAttributeValue(button as! AXUIElement, kAXFocusedAttribute as CFString, focusedValue)
+        log("Attempting to hide traffic lights for window: \(windowID) - first round")
+        let directSuccess = hideWindowButtonsDirectlyWithLogging(window)
+        let positionSuccess = hideWindowButtonsByPositionWithLogging(window)
+        let sizeSuccess = hideWindowButtonsBySizeWithLogging(window)
+        let hierarchySuccess = hideWindowButtonsByHierarchyWithLogging(window)
+        let disableSuccess = disableWindowButtonsWithLogging(window)
+        
+        allSucceeded = directSuccess && positionSuccess && sizeSuccess && hierarchySuccess && disableSuccess
+        
+        log("Attempting to hide traffic lights for window: \(windowID) - second round")
+        let directSuccess2 = hideWindowButtonsDirectlyWithLogging(window)
+        let positionSuccess2 = hideWindowButtonsByPositionWithLogging(window)
+        let sizeSuccess2 = hideWindowButtonsBySizeWithLogging(window)
+        let hierarchySuccess2 = hideWindowButtonsByHierarchyWithLogging(window)
+        let disableSuccess2 = disableWindowButtonsWithLogging(window)
+        
+        let allSucceeded2 = directSuccess2 && positionSuccess2 && sizeSuccess2 && hierarchySuccess2 && disableSuccess2
+        
+        if allSucceeded && allSucceeded2 {
+            log("Successfully applied all hiding strategies twice for window: \(windowID)")
+        } else {
+            log("One or more hiding strategies failed on one or both attempts for window: \(windowID)")
         }
     }
     
-    private func hideWindowButtonsDirectly(_ window: AXUIElement) {
+    private func hideWindowButtonsDirectlyWithLogging(_ window: AXUIElement) -> Bool {
+        var success = true
+        
         if settings.hideCloseButton {
-            hideWindowButton(window, buttonType: kAXCloseButtonAttribute as CFString)
+            if !hideWindowButtonWithLogging(window, buttonType: kAXCloseButtonAttribute as CFString) {
+                success = false
+            }
         }
         
         if settings.hideMinimizeButton {
-            hideWindowButton(window, buttonType: kAXMinimizeButtonAttribute as CFString)
+            if !hideWindowButtonWithLogging(window, buttonType: kAXMinimizeButtonAttribute as CFString) {
+                success = false
+            }
         }
         
         if settings.hideZoomButton {
-            hideWindowButton(window, buttonType: kAXZoomButtonAttribute as CFString)
+            if !hideWindowButtonWithLogging(window, buttonType: kAXZoomButtonAttribute as CFString) {
+                success = false
+            }
         }
+        
+        return success
     }
     
-    private func hideWindowButtonsByPosition(_ window: AXUIElement) {
+    private func hideWindowButtonsByPositionWithLogging(_ window: AXUIElement) -> Bool {
+        var success = true
+        
         let buttonTypes: [CFString] = [
             kAXCloseButtonAttribute as CFString,
             kAXMinimizeButtonAttribute as CFString,
@@ -278,14 +308,27 @@ final class WindowManager {
             var buttonRef: AnyObject?
             let result = AXUIElementCopyAttributeValue(window, buttonType, &buttonRef)
             
-            guard result == .success, let button = buttonRef else { continue }
-            
-            let position: [String: Any] = ["x": -1000, "y": -1000]
-            _ = AXUIElementSetAttributeValue(button as! AXUIElement, kAXPositionAttribute as CFString, position as CFTypeRef)
+            if result == .success, let button = buttonRef {
+                let position: [String: Any] = ["x": -1000, "y": -1000]
+                let setResult = AXUIElementSetAttributeValue(button as! AXUIElement, kAXPositionAttribute as CFString, position as CFTypeRef)
+                if setResult == .success {
+                    log("Moved button \(buttonType) offscreen successfully")
+                } else {
+                    log("Failed to move button \(buttonType) offscreen: \(setResult.rawValue)")
+                    success = false
+                }
+            } else {
+                log("Failed to find button \(buttonType) for repositioning: \(result.rawValue)")
+                success = false
+            }
         }
+        
+        return success
     }
     
-    private func hideWindowButtonsBySize(_ window: AXUIElement) {
+    private func hideWindowButtonsBySizeWithLogging(_ window: AXUIElement) -> Bool {
+        var success = true
+        
         let buttonTypes: [CFString] = [
             kAXCloseButtonAttribute as CFString,
             kAXMinimizeButtonAttribute as CFString,
@@ -296,47 +339,34 @@ final class WindowManager {
             var buttonRef: AnyObject?
             let result = AXUIElementCopyAttributeValue(window, buttonType, &buttonRef)
             
-            guard result == .success, let button = buttonRef else { continue }
-            
-            let size: [String: Any] = ["width": 0.0, "height": 0.0]
-            _ = AXUIElementSetAttributeValue(button as! AXUIElement, kAXSizeAttribute as CFString, size as CFTypeRef)
-        }
-    }
-    
-    private func hideTitleBarByFrame(_ window: AXUIElement) {
-        var positionRef: AnyObject?
-        var sizeRef: AnyObject?
-        
-        let posResult = AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &positionRef)
-        let sizeResult = AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef)
-        
-        guard posResult == .success, sizeResult == .success,
-              let position = positionRef as? [String: Double],
-              let size = sizeRef as? [String: Double] else {
-            return
+            if result == .success, let button = buttonRef {
+                let size: [String: Any] = ["width": 0.0, "height": 0.0]
+                let setResult = AXUIElementSetAttributeValue(button as! AXUIElement, kAXSizeAttribute as CFString, size as CFTypeRef)
+                if setResult == .success {
+                    log("Resized button \(buttonType) to zero successfully")
+                } else {
+                    log("Failed to resize button \(buttonType): \(setResult.rawValue)")
+                    success = false
+                }
+            } else {
+                log("Failed to find button \(buttonType) for resizing: \(result.rawValue)")
+                success = false
+            }
         }
         
-        let x = position["x"] ?? 0
-        let y = position["y"] ?? 0
-        let width = size["width"] ?? 0
-        let height = size["height"] ?? 0
-        
-        let windowID = getWindowIdentifier(window) ?? "unknown"
-        windowFrames[windowID] = CGRect(x: x, y: y, width: width, height: height)
-        
-        let newPosition: [String: Any] = ["x": x, "y": y + 28]
-        _ = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, newPosition as CFTypeRef)
-        
-        let newHeight = height + 28
-        let newSize: [String: Any] = ["width": width, "height": newHeight]
-        _ = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, newSize as CFTypeRef)
+        return success
     }
     
-    private func hideWindowButtonsByHierarchy(_ window: AXUIElement) {
+    private func hideWindowButtonsByHierarchyWithLogging(_ window: AXUIElement) -> Bool {
+        var success = true
+        
         var childrenRef: AnyObject?
         let result = AXUIElementCopyAttributeValue(window, kAXChildrenAttribute as CFString, &childrenRef)
         
-        guard result == .success, let children = childrenRef as? [AXUIElement] else { return }
+        guard result == .success, let children = childrenRef as? [AXUIElement] else {
+            log("Failed to get children for hierarchy hiding: \(result.rawValue)")
+            return false
+        }
         
         for child in children {
             var roleRef: AnyObject?
@@ -344,20 +374,78 @@ final class WindowManager {
             
             if roleResult == .success, let role = roleRef as? String, role == kAXButtonRole {
                 let hiddenValue: CFBoolean = kCFBooleanTrue
-                _ = AXUIElementSetAttributeValue(child, kAXHiddenAttribute as CFString, hiddenValue)
+                let setHiddenResult = AXUIElementSetAttributeValue(child, kAXHiddenAttribute as CFString, hiddenValue)
+                if setHiddenResult == .success {
+                    log("Hierarchy hiding: Hid button successfully")
+                } else {
+                    log("Hierarchy hiding: Failed to hide button: \(setHiddenResult.rawValue)")
+                    success = false
+                }
                 
                 let position: [String: Any] = ["x": -10000, "y": -10000]
-                _ = AXUIElementSetAttributeValue(child, kAXPositionAttribute as CFString, position as CFTypeRef)
+                let setPosResult = AXUIElementSetAttributeValue(child, kAXPositionAttribute as CFString, position as CFTypeRef)
+                if setPosResult == .success {
+                    log("Hierarchy hiding: Moved button offscreen successfully")
+                } else {
+                    log("Hierarchy hiding: Failed to move button offscreen: \(setPosResult.rawValue)")
+                    success = false
+                }
                 
                 let size: [String: Any] = ["width": 0.0, "height": 0.0]
-                _ = AXUIElementSetAttributeValue(child, kAXSizeAttribute as CFString, size as CFTypeRef)
+                let setSizeResult = AXUIElementSetAttributeValue(child, kAXSizeAttribute as CFString, size as CFTypeRef)
+                if setSizeResult == .success {
+                    log("Hierarchy hiding: Resized button to zero successfully")
+                } else {
+                    log("Hierarchy hiding: Failed to resize button: \(setSizeResult.rawValue)")
+                    success = false
+                }
             }
             
-            hideWindowButtonsByHierarchy(child)
+            if !hideWindowButtonsByHierarchyWithLogging(child) {
+                success = false
+            }
         }
+        
+        return success
     }
     
-    private func hideWindowButton(_ window: AXUIElement, buttonType: CFString) {
+    private func disableWindowButtonsWithLogging(_ window: AXUIElement) -> Bool {
+        var success = true
+        let buttonTypes: [CFString] = [
+            kAXCloseButtonAttribute as CFString,
+            kAXMinimizeButtonAttribute as CFString,
+            kAXZoomButtonAttribute as CFString
+        ]
+        
+        for buttonType in buttonTypes {
+            var buttonRef: AnyObject?
+            let result = AXUIElementCopyAttributeValue(window, buttonType, &buttonRef)
+            
+            if result == .success, let button = buttonRef {
+                let enabledValue: CFBoolean = kCFBooleanFalse
+                let setEnabledResult = AXUIElementSetAttributeValue(button as! AXUIElement, kAXEnabledAttribute as CFString, enabledValue)
+                if setEnabledResult == .success {
+                    log("Disabled button \(buttonType) successfully")
+                } else {
+                    log("Failed to disable button \(buttonType): \(setEnabledResult.rawValue)")
+                    success = false
+                }
+                
+                let focusedValue: CFBoolean = kCFBooleanFalse
+                let setFocusedResult = AXUIElementSetAttributeValue(button as! AXUIElement, kAXFocusedAttribute as CFString, focusedValue)
+                if setFocusedResult != .success {
+                    log("Failed to unfocus button \(buttonType): \(setFocusedResult.rawValue)")
+                    success = false
+                }
+            } else {
+                log("Failed to find button \(buttonType) for disabling: \(result.rawValue)")
+                success = false
+            }
+        }
+        return success
+    }
+    
+    private func hideWindowButtonWithLogging(_ window: AXUIElement, buttonType: CFString) -> Bool {
         var buttonRef: AnyObject?
         let result = AXUIElementCopyAttributeValue(
             window,
@@ -368,7 +456,7 @@ final class WindowManager {
         guard result == .success,
               let button = buttonRef else {
             log("Failed to find button \(buttonType): \(result.rawValue)")
-            return
+            return false
         }
         
         let hiddenValue: CFBoolean = kCFBooleanTrue
@@ -380,8 +468,10 @@ final class WindowManager {
         
         if setResult == .success {
             log("Successfully hid button \(buttonType)")
+            return true
         } else {
             log("Failed to hide button \(buttonType): \(setResult.rawValue)")
+            return false
         }
     }
     
@@ -430,6 +520,31 @@ final class WindowManager {
         return "\(pid):\(title)"
     }
     
+    private func hideTitleBarByFrame(_ window: AXUIElement) {
+        var positionRef: AnyObject?
+        var sizeRef: AnyObject?
+        let posResult = AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &positionRef)
+        let sizeResult = AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef)
+        guard posResult == .success, sizeResult == .success,
+              let position = positionRef as? [String: Double],
+              let size = sizeRef as? [String: Double] else {
+            log("Failed to get position/size for title bar hiding")
+            return
+        }
+        let x = position["x"] ?? 0
+        let y = position["y"] ?? 0
+        let width = size["width"] ?? 0
+        let height = size["height"] ?? 0
+        let windowID = getWindowIdentifier(window) ?? "unknown"
+        windowFrames[windowID] = CGRect(x: x, y: y, width: width, height: height)
+        let newPosition: [String: Any] = ["x": x, "y": y + 28]
+        let setPos = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, newPosition as CFTypeRef)
+        if setPos != .success { log("Failed to move window for title bar hiding: \(setPos.rawValue)") }
+        let newHeight = height + 28
+        let newSize: [String: Any] = ["width": width, "height": newHeight]
+        let setSize = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, newSize as CFTypeRef)
+        if setSize != .success { log("Failed to resize window for title bar hiding: \(setSize.rawValue)") }
+    }
     
     private func log(_ message: String) {
         if settings.enableDebugLogging {
